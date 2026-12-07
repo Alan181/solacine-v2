@@ -31,8 +31,51 @@ class WatchTitleInfoSection extends StatelessWidget {
   final bool controlsVisible;
   final WatchSeriesDto series; // <-- Objek series untuk mengambil data casts/maleLead/femaleLead
 
-  // Widget helper untuk merender pill foto bulat & nama aktor/aktris
+  // Helper ikon jenis kelamin dari assets (ukuran 11x11 seukuran teks)
+  Widget _buildGenderIcon(ActorDto actor) {
+    final g = (actor.gender ?? '').trim().toLowerCase();
+    final r = actor.roleType.trim().toLowerCase();
+
+    String? assetPath;
+    if (g == 'female' ||
+        g == 'f' ||
+        g == 'p' ||
+        g == 'perempuan' ||
+        g == 'wanita' ||
+        g == '2' ||
+        r.contains('female') ||
+        r.contains('wanita') ||
+        r.contains('perempuan')) {
+      assetPath = 'assets/images/ic_female.png'; // <-- Sesuaikan path asset wanita
+    } else if (g == 'male' ||
+        g == 'm' ||
+        g == 'l' ||
+        g == 'laki-laki' ||
+        g == 'lakilaki' ||
+        g == 'pria' ||
+        g == '1' ||
+        r.contains('male') ||
+        r.contains('pria') ||
+        r.contains('laki')) {
+      assetPath = 'assets/images/ic_male.png'; // <-- Sesuaikan path asset pria
+    }
+
+    if (assetPath == null) return const SizedBox.shrink();
+
+    return Image.asset(
+      assetPath,
+      width: 11,
+      height: 11,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+    );
+  }
+
+  // Widget helper untuk merender pill: Foto -> Nama -> Icon Jenis Kelamin
   Widget _buildActorPill(ActorDto actor) {
+    final genderWidget = _buildGenderIcon(actor);
+    final hasGender = genderWidget is! SizedBox;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
@@ -43,6 +86,7 @@ class WatchTitleInfoSection extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          // 1. Foto
           ClipRRect(
             borderRadius: BorderRadius.circular(999),
             child: SizedBox(
@@ -56,8 +100,10 @@ class WatchTitleInfoSection extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 5),
+
+          // 2. Nama
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 90),
+            constraints: BoxConstraints(maxWidth: hasGender ? 78 : 90),
             child: Text(
               actor.name,
               style: const TextStyle(
@@ -69,6 +115,12 @@ class WatchTitleInfoSection extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+
+          // 3. Icon Jenis Kelamin (11x11 dari assets)
+          if (hasGender) ...[
+            const SizedBox(width: 3),
+            genderWidget,
+          ],
         ],
       ),
     );
