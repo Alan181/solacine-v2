@@ -1797,13 +1797,39 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                       ],
                                     ),
                                     
-                                    // --- PIL KOTAK PEMERAN (FOTO BULAT 22x22, TEKS 11) ---
+                                    // --- PIL KOTAK PEMERAN (FOTO BULAT 22x22, TEKS 10, ICON GENDER 11x11) ---
                                     if (casts != null && casts.isNotEmpty) ...[
                                       const SizedBox(height: 10),
                                       Wrap(
                                         spacing: 6,
                                         runSpacing: 4,
                                         children: casts.map((actor) {
+                                          final gender = (actor.gender ?? '').trim().toLowerCase();
+                                          final role = actor.roleType.trim().toLowerCase();
+                                          String? genderAsset;
+                                          if (gender == 'female' ||
+                                              gender == 'f' ||
+                                              gender == 'p' ||
+                                              gender == 'perempuan' ||
+                                              gender == 'wanita' ||
+                                              gender == '2' ||
+                                              role.contains('female') ||
+                                              role.contains('wanita') ||
+                                              role.contains('perempuan')) {
+                                            genderAsset = 'assets/icons/ic_female.png'; // <-- Sesuaikan path asset wanita
+                                          } else if (gender == 'male' ||
+                                              gender == 'm' ||
+                                              gender == 'l' ||
+                                              gender == 'laki-laki' ||
+                                              gender == 'lakilaki' ||
+                                              gender == 'pria' ||
+                                              gender == '1' ||
+                                              role.contains('male') ||
+                                              role.contains('pria') ||
+                                              role.contains('laki')) {
+                                            genderAsset = 'assets/icons/ic_male.png'; // <-- Sesuaikan path asset pria
+                                          }
+
                                           return Container(
                                             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
                                             decoration: BoxDecoration(
@@ -1830,7 +1856,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                                 ),
                                                 const SizedBox(width: 4),
                                                 ConstrainedBox(
-                                                  constraints: const BoxConstraints(maxWidth: 80),
+                                                  constraints: BoxConstraints(maxWidth: genderAsset != null ? 68 : 80),
                                                   child: Text(
                                                     actor.name,
                                                     style: const TextStyle(
@@ -1842,13 +1868,23 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                                     overflow: TextOverflow.ellipsis,
                                                   ),
                                                 ),
+                                                if (genderAsset != null) ...[
+                                                  const SizedBox(width: 3),
+                                                  Image.asset(
+                                                    genderAsset,
+                                                    width: 11,
+                                                    height: 11,
+                                                    fit: BoxFit.contain,
+                                                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                                                  ),
+                                                ],
                                               ],
                                             ),
                                           );
                                         }).toList(),
                                       ),
                                     ],
-                                    // ----------------------------------------------------
+                                    // -------------------------------------------------------------------
 
                                   ],
                                 ),
