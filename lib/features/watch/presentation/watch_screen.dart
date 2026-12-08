@@ -1266,9 +1266,14 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     final data = _data;
     if (data == null) return;
 
-    final ep = _episodesByNumber[episodeNumber];
+    var ep = _episodesByNumber[episodeNumber];
     if (ep == null) {
-      return;
+      await _ensureEpisodeLoaded(episodeNumber);
+      if (!mounted || _disposed || opId != _videoOpId) return;
+      ep = _episodesByNumber[episodeNumber];
+      if (ep == null) {
+        return;
+      }
     }
     final url = ep.videoUrl.trim();
 
@@ -1396,7 +1401,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
             _videoLoading = false;
             _videoError = null;
           });
-          await _maybeShowVastPreroll();
+          await c.play();
           if (!mounted || _disposed || opId != _videoOpId) {
             try {
               await c.dispose();
@@ -1404,7 +1409,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
             if (_video == c) _video = null;
             return;
           }
-          await c.play();
+          await _maybeShowVastPreroll();
         } else {
           await c.pause();
         }
@@ -1426,7 +1431,8 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
         _triggerPreloadNextEpisodes(episodeNumber);
         return;
       } catch (e) {
-        lastError = e;
+        lastError = 'URL: $u\nError: $e';
+        debugPrint('[WatchScreen] Playback failed -> $lastError');
         try {
           await c.dispose();
         } catch (_) {}
