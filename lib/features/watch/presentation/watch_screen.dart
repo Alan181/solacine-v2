@@ -62,7 +62,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
 
   late PageController _pageController;
   var _index = 0;
-  
+
   int? _lastProcessedEpisode;
   int _episodesSinceLastAd = 0;
   final int _adFrequencyInterval = 5;
@@ -90,7 +90,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
   var _autoUnlockEnabled = false;
   final Set<int> _autoUnlockTriedEpisodes = <int>{};
   late final AnimationController _rewardShake;
-  
+
   // TAMBAHAN: Controller progress untuk lingkaran reward 1 menit & variabel timer
   late final AnimationController _rewardProgressController;
   Timer? _rewardMinuteTimer;
@@ -138,7 +138,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       setState(() => _showLikeBurst = false);
     });
     _rewardShake = AnimationController(vsync: this, duration: const Duration(milliseconds: 800))..repeat(reverse: true);
-    
+
     // Inisialisasi controller progress bar lingkaran reward berdurasi 1 menit (60 detik)
     _rewardProgressController = AnimationController(
       vsync: this,
@@ -182,9 +182,8 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
   void _startWatchRewardTimer() {
     _rewardMinuteTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_rewardDismissed || !widget.isActive || _disposed) return;
-      
+
       final p = _video;
-      // DIPERBAIKI: Cek apakah video null, belum initialized, tidak playing, atau sedang buffering/loading
       if (p == null || !p.value.isInitialized || !p.value.isPlaying || p.value.isBuffering) {
         if (_rewardProgressController.isAnimating) {
           _rewardProgressController.stop();
@@ -228,7 +227,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
             behavior: SnackBarBehavior.floating,
           ),
         );
-        
+
         try {
           final fresh = await ref.read(authApiProvider).me();
           await ref.read(authSessionProvider.notifier).setUser(fresh);
@@ -244,6 +243,22 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
   }
 
   ({String titleKey, String descKey}) _errorMessageFor(Object? error) => appUserErrorFor(error);
+
+  Future<void> _releaseCurrentVideoImmediately() async {
+    final old = _video;
+    _video = null;
+    if (mounted) {
+      setState(() {
+        _videoReady = false;
+      });
+    }
+    if (old != null) {
+      try {
+        await old.pause();
+        await old.dispose();
+      } catch (_) {}
+    }
+  }
 
   @override
   void dispose() {
@@ -280,6 +295,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       try {
         _video?.pause();
       } catch (_) {}
+      WatchEpisodesPreloadManager.disposeAll();
     }
   }
 
@@ -302,6 +318,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       try {
         _video?.pause();
       } catch (_) {}
+      WatchEpisodesPreloadManager.disposeAll();
     } else if (!oldWidget.isActive && widget.isActive) {
       try {
         if (_video != null && _video!.value.isInitialized) {
@@ -357,13 +374,11 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
   }
 
   void _onScreenTap() {
-    // Jika kontrol tersembunyi, ketukan pertama HANYA memunculkan kontrol (TIDAK pause/play video)
     if (!_controlsVisible) {
       _showControls(scheduleAutoHide: true);
       return;
     }
 
-    // Jika kontrol sudah muncul, ketukan berikutnya baru berfungsi untuk Play/Pause video
     final p = _video;
     if (p != null && p.value.isInitialized) {
       if (p.value.isPlaying) {
@@ -533,6 +548,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     try {
       _video?.pause();
     } catch (_) {}
+    WatchEpisodesPreloadManager.disposeAll();
     final router = GoRouter.of(context);
     if (widget.fromReels) {
       router.go('/reels');
@@ -550,14 +566,11 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     _isNavigatingRandom = true;
 
     try {
-      try {
-        await _video?.pause();
-        _video?.dispose();
-      } catch (_) {}
-      _video = null;
+      await _releaseCurrentVideoImmediately();
+      WatchEpisodesPreloadManager.disposeAll();
 
       final randomData = await ref.read(watchApiProvider).getRandomSeries(currentSlug: widget.slug);
-      
+
       if (randomData == null || randomData.slug.isEmpty) {
         _isNavigatingRandom = false;
         if (mounted) context.go('/reels');
@@ -570,7 +583,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       if (!mounted) return;
 
       final targetPath = '/watch/$targetSlug?title=${Uri.encodeComponent(targetTitle)}&from=reels';
-      
+
       context.push(targetPath);
     } catch (e) {
       _isNavigatingRandom = false;
@@ -678,13 +691,18 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
 
   Future<void> _handleEpisodeChangeWithAds(int targetEpisodeNumber) async {
     if (widget.reelsPreview) return;
-    
+
     if (_lastProcessedEpisode == targetEpisodeNumber) return;
     _lastProcessedEpisode = targetEpisodeNumber;
 
-    // DIPERBAIKI: Reset total detik tonton setiap kali berpindah episode
+    // Bebaskan decoder lama segera sebelum memuat episode baru agar hardware decoder Vivo tidak penuh
+    _videoOpId++;
+    await _releaseCurrentVideoImmediately();
+
     setState(() {
       _currentSecondsWatched = 0;
+      _videoLoading = true;
+      _videoError = null;
       if (_rewardProgressController.isAnimating) {
         _rewardProgressController.stop();
       }
@@ -717,9 +735,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
         final adsSvc = ref.read(adsServiceProvider);
 
         if (cfg != null && adsSvc.adsEnabled(cfg)) {
-          try {
-            await _video?.pause();
-          } catch (_) {}
+          WatchEpisodesPreloadManager.disposeAll();
 
           if (mounted) setState(() => _fullScreenAdOpen = true);
 
@@ -728,17 +744,10 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
 
           if (mounted) {
             setState(() => _fullScreenAdOpen = false);
-            
+
             if (_pageController.hasClients && (_pageController.page?.round() ?? _index) != idx) {
               _pageController.jumpToPage(idx);
             }
-            
-            try {
-              if (_video != null && _video!.value.isInitialized) {
-                await _video!.play();
-                _scheduleAutoHideControls();
-              }
-            } catch (_) {}
           }
         }
       } catch (e) {
@@ -806,6 +815,8 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     try {
       final adData = await VastAdService.fetchVastAd(cfg.vast.url.trim(), defaultSkipSeconds: cfg.vast.skipSeconds);
       if (adData != null && mounted) {
+        // Kosongkan preload sebelum memutar video iklan VAST agar decoder tidak bentrok
+        WatchEpisodesPreloadManager.disposeAll();
         final completer = Completer<bool>();
         _vastRewardCompleter = completer;
         setState(() {
@@ -833,6 +844,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     final isVastProvider = cfg != null && (cfg.monetization.appAdProvider == 'vast' || (!ref.read(adsServiceProvider).adsEnabled(cfg) && cfg.vast.enabled));
 
     if (isVastProvider && cfg.vast.enabled && cfg.vast.url.trim().isNotEmpty) {
+      WatchEpisodesPreloadManager.disposeAll();
       _fullScreenAdOpen = true;
       if (mounted) setState(() {});
       try {
@@ -877,6 +889,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     }
 
     await ref.read(adsServiceProvider).ensureInitialized(cfg);
+    WatchEpisodesPreloadManager.disposeAll();
     _fullScreenAdOpen = true;
     if (mounted) setState(() {});
     try {
@@ -916,7 +929,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
           (initialEpisode == null ||
               initialEpisode <= 1 ||
               cached.episodes.any((e) => e.episodeNumber == initialEpisode));
-      
+
       final data = canUseCache
           ? cached
           : await ref.read(watchApiProvider).show(
@@ -1027,7 +1040,18 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     }
   }
 
-  int _qualityRank(String q) {
+  // Prioritaskan 720p dulu untuk stabilitas decoder hardware HP Vivo,
+  // namun tetap mempertahankan pilihan manual jika user memilih resolusi lain.
+  int _defaultPlaybackRank(String q) {
+    final s = q.trim().toLowerCase();
+    if (s == '720p') return 4;
+    if (s == '1080p') return 3;
+    if (s == '480p') return 2;
+    if (s == '360p') return 1;
+    return 0;
+  }
+
+  int _qualityMenuRank(String q) {
     final s = q.trim().toLowerCase();
     if (s == '1080p') return 4;
     if (s == '720p') return 3;
@@ -1044,7 +1068,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       final q = (s['quality'] as String?)?.trim() ?? '';
       if (u.isEmpty) continue;
       if (type == 'embed') continue;
-      items.add((url: u, rank: _qualityRank(q)));
+      items.add((url: u, rank: _defaultPlaybackRank(q)));
     }
     items.sort((a, b) => b.rank.compareTo(a.rank));
     final out = <String>[];
@@ -1072,7 +1096,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       if (u.isEmpty) continue;
       final q = (s['quality'] as String?)?.trim();
       if (q == null || q.isEmpty) continue;
-      items.add((quality: q, url: u, rank: _qualityRank(q)));
+      items.add((quality: q, url: u, rank: _qualityMenuRank(q)));
     }
     items.sort((a, b) => b.rank.compareTo(a.rank));
     final out = <Map<String, dynamic>>[];
@@ -1255,14 +1279,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       _activeVideoUrl = url;
     });
 
-    final old = _video;
-    _video = null;
-    if (old != null) {
-      try {
-        await old.pause();
-        await old.dispose();
-      } catch (_) {}
-    }
+    await _releaseCurrentVideoImmediately();
     if (!mounted || _disposed || opId != _videoOpId) return;
 
     final urls = _candidateUrls(ep);
@@ -1296,21 +1313,26 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
         c = WatchEpisodesPreloadManager.takePrewarmed(u);
       }
 
+      // Bersihkan sisa preloaded controller yang tidak terpakai agar slot decoder HP Vivo tetap lega
+      if (!widget.reelsPreview) {
+        WatchEpisodesPreloadManager.disposeExcept(u);
+      }
+
       final isHls = u.contains('.m3u8') || u.contains('/hls/');
       final isMp4 = u.toLowerCase().endsWith('.mp4') || u.contains('.mp4?');
-      
+
       c ??= VideoPlayerController.networkUrl(
         Uri.parse(u),
-        formatHint: isHls 
-            ? VideoFormat.hls 
+        formatHint: isHls
+            ? VideoFormat.hls
             : (isMp4 ? VideoFormat.other : null),
       );
-      
+
       _video = c;
 
       try {
         if (!c.value.isInitialized) {
-          await c.initialize();
+          await c.initialize().timeout(const Duration(seconds: 12));
         }
         if (!mounted || _disposed || opId != _videoOpId) {
           try {
@@ -1331,13 +1353,13 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
           if (value == null || !value.isInitialized) return;
 
           final bool isAtAbsoluteEnd = value.duration > Duration.zero && value.position >= value.duration;
-          final bool isNearEndPaused = value.duration > Duration.zero && 
-                                       value.position >= value.duration - const Duration(milliseconds: 1000) && 
-                                       !value.isPlaying;
+          final bool isNearEndPaused = value.duration > Duration.zero &&
+              value.position >= value.duration - const Duration(milliseconds: 1000) &&
+              !value.isPlaying;
 
           if ((isAtAbsoluteEnd || isNearEndPaused) && !hasTriggeredNext) {
             hasTriggeredNext = true;
-            
+
             final currentEpNum = _currentEpisodeNumber;
             final maxEpisodes = _episodesTotal > 0 ? _episodesTotal : (_data?.episodesTotal ?? 0);
 
@@ -1414,7 +1436,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
     }
 
     if (!mounted) return;
-    
+
     final realErrorText = (lastError ?? 'Unknown playback error').toString();
     setState(() {
       _videoReady = false;
@@ -1431,7 +1453,14 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
       final nextUrls = _candidateUrls(nextEp);
       final nextUrl = nextUrls.isNotEmpty ? nextUrls.first : nextEp.videoUrl.trim();
       if (nextUrl.isNotEmpty) {
-        WatchEpisodesPreloadManager.preloadUrl(nextUrl);
+        // Beri jeda singkat agar decoder episode aktif selesai memulai frame pertama sebelum pre-init episode berikutnya
+        Future.delayed(const Duration(milliseconds: 900), () {
+          if (!mounted || _disposed) return;
+          if (_currentEpisodeNumber != currentEpNum) return;
+          final p = _video;
+          if (p == null || !p.value.isInitialized || !p.value.isPlaying) return;
+          WatchEpisodesPreloadManager.preloadUrl(nextUrl);
+        });
       }
     }
   }
@@ -1796,9 +1825,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                         ),
                                       ],
                                     ),
-                                    
-                                    // --- PIL KOTAK PEMERAN (FOTO BULAT 22x22, TEKS 10, ICON GENDER 11x11) ---
-                                    if (casts != null && casts.isNotEmpty) ...[
+                                    if (casts.isNotEmpty) ...[
                                       const SizedBox(height: 10),
                                       Wrap(
                                         spacing: 6,
@@ -1816,7 +1843,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                               role.contains('female') ||
                                               role.contains('wanita') ||
                                               role.contains('perempuan')) {
-                                            genderAsset = 'assets/icons/ic_female.png'; // <-- Sesuaikan path asset wanita
+                                            genderAsset = 'assets/icons/ic_female.png';
                                           } else if (gender == 'male' ||
                                               gender == 'm' ||
                                               gender == 'l' ||
@@ -1827,26 +1854,26 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                               role.contains('male') ||
                                               role.contains('pria') ||
                                               role.contains('laki')) {
-                                            genderAsset = 'assets/icons/ic_male.png'; // <-- Sesuaikan path asset pria
+                                            genderAsset = 'assets/icons/ic_male.png';
                                           }
 
                                           return Container(
                                             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
                                             decoration: BoxDecoration(
                                               color: Colors.black.withValues(alpha: 0.45),
-                                              borderRadius: BorderRadius.circular(5), // Background kotak melengkung tipis
+                                              borderRadius: BorderRadius.circular(5),
                                               border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
                                             ),
                                             child: Row(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 ClipRRect(
-                                                  borderRadius: BorderRadius.circular(999), // Diubah jadi 999 agar fotonya bulat sempurna
+                                                  borderRadius: BorderRadius.circular(999),
                                                   child: SizedBox(
                                                     width: 22,
                                                     height: 22,
                                                     child: AppCachedImage(
-                                                      imageUrl: actor.photoUrl ?? '',
+                                                      imageUrl: actor.photoUrl,
                                                       fit: BoxFit.cover,
                                                       errorWidget: (_) => Container(
                                                         color: Colors.white.withValues(alpha: 0.2),
@@ -1861,7 +1888,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                                     actor.name,
                                                     style: const TextStyle(
                                                       color: Colors.white,
-                                                      fontSize: 10, // Ukuran teks 10
+                                                      fontSize: 10,
                                                       fontWeight: FontWeight.w500,
                                                     ),
                                                     maxLines: 1,
@@ -1884,8 +1911,6 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                                         }).toList(),
                                       ),
                                     ],
-                                    // -------------------------------------------------------------------
-
                                   ],
                                 ),
                               ),
@@ -2180,9 +2205,7 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                   if (widget.reelsPreview) return;
 
                   if (totalEpisodes > 0 && i >= totalEpisodes) {
-                    try {
-                      _video?.pause();
-                    } catch (_) {}
+                    await _releaseCurrentVideoImmediately();
                     _navigateToRandomSeries();
                     return;
                   }
@@ -2237,150 +2260,108 @@ class _WatchScreenState extends ConsumerState<WatchScreen> with TickerProviderSt
                     Future.microtask(() => _unlockEpisode(ep: ep, method: 'coins'));
                   }
 
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      WatchEpisodePageItem(
-                        epNum: epNum,
-                        ep: ep,
-                        isActive: isActive,
-                        player: player,
-                        ready: ready,
-                        isUnlocked: isUnlocked,
-                        hasVideo: hasVideo,
-                        series: series,
-                        cfg: cfg,
-                        coinSystemEnabled: coinSystemEnabled,
-                        allowVipUnlock: allowVipUnlock,
-                        showVipUpsell: showVipUpsell,
-                        allowAdsUnlock: allowAdsUnlock,
-                        canUnlockByAd: canUnlockByAd,
-                        unlockCost: unlockCost,
-                        coinsEnabled: coinsEnabled,
-                        canUnlockByCoins: canUnlockByCoins,
-                        topPad: topPad,
-                        bottomPad: bottomPad,
-                        genresLine: genresLine,
-                        loadingEpisode: loadingEpisode,
-                        isVipUser: isVipUser,
-                        coinsBalance: coinsBalance,
-                        totalEpisodes: totalEpisodes,
-                        controlsVisible: _controlsVisible,
-                        videoLoading: _videoLoading,
-                        videoError: _videoError,
-                        activeVideoUrl: _activeVideoUrl,
-                        showLikeBurst: _showLikeBurst,
-                        likeBurstPos: _likeBurstPos,
-                        likeBurstAnimation: _likeBurst,
-                        likeBurstScale: _likeBurstScale,
-                        likeBurstOpacity: _likeBurstOpacity,
-                        rewardShakeAnimation: _rewardShake,
-                        progressAnimation: widget.reelsPreview ? const AlwaysStoppedAnimation<double>(0.0) : (_rewardProgressController as Animation<double>),
-                        rewardDismissed: widget.reelsPreview || _rewardDismissed,
-                        showSwipeGuide: _showSwipeGuide,
-                        guideShakeAnimation: _guideShake,
-                        isLiked: _isLiked,
-                        likesCount: _likesCount,
-                        autoUnlockEnabled: _autoUnlockEnabled,
-                        unlocking: _unlocking,
-                        adUnlocksToday: unlock.adUnlocksToday,
-                        dailyAdLimit: unlock.dailyAdLimit,
-                        qualityLabel: (dynamic e, dynamic tr) => _qualityLabel(e as WatchEpisodeDto, tr as AppI18n),
-                        fmtDuration: _fmt,
-                        ageRatingAsset: _ageRatingAsset,
-                        coinUnit: t.t('coin_unit'),
-                        bg: bg,
-                        reelsPreview: widget.reelsPreview,
-                        onTap: _onScreenTap,
-                        onDoubleTapDown: (d) => _lastDoubleTapLocalPos = d.localPosition,
-                        onDoubleTap: () => _onDoubleTapLike(_lastDoubleTapLocalPos),
-                        onToggleControls: _toggleControls,
-                        onSafePopOrHome: _safePopOrHome,
-                        onToggleLike: _toggleLike,
-                        onOpenEpisodesSheet: _openEpisodesSheet,
-                        onOpenMoreSheet: () => _openMoreSheet(ep),
-                        onOpenSeriesInfo: _openSeriesInfoSheet,
-                        onWatchNow: () {
-                          final slug = series.slug.trim();
-                          if (slug.isEmpty) return;
-                          try {
-                            _video?.pause();
-                          } catch (_) {}
-                          final target = '/watch/$slug?title=${Uri.encodeComponent(series.title)}&from=reels';
-                          context.go('/reels');
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (context.mounted) {
-                              context.push(target);
-                            }
-                          });
-                        },
-                        onTapReward: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Terus tonton video untuk mengklaim koin Anda!'),
-                              duration: Duration(seconds: 1),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                        },
-                        onDismissReward: () => setState(() {
-                          _rewardDismissed = true;
-                          _rewardMinuteTimer?.cancel();
-                          _rewardProgressController.stop();
-                        }),
-                        onDismissSwipeGuide: _dismissSwipeGuide,
-                        onRetryVideo: () => _startEpisodeNumber(epNum),
-                        onOpenQualitySheet: (dynamic e) => _openQualitySheet(e as WatchEpisodeDto),
-                        onPauseAndPushMembership: () => _pauseVideoAndPush('/membership'),
-                        onRecharge: () => _pauseVideoAndPush('/recharge'),
-                        onUnlockWithCoins: ep == null ? () {} : () => _unlockEpisode(ep: ep, method: 'coins'),
-                        onUnlockWithAd: ep == null ? () {} : () => _unlockEpisodeByWatchingAd(ep: ep, isVipUser: isVipUser),
-                        onSetAutoUnlock: _setAutoUnlockEnabled,
-                        paywallAnimBuilder: ({required int episodeNumber, required Widget child}) => _buildPaywallPop(
-                          episodeNumber: episodeNumber,
-                          child: child,
+                  return WatchEpisodePageItem(
+                    epNum: epNum,
+                    ep: ep,
+                    isActive: isActive,
+                    player: player,
+                    ready: ready,
+                    isUnlocked: isUnlocked,
+                    hasVideo: hasVideo,
+                    series: series,
+                    cfg: cfg,
+                    coinSystemEnabled: coinSystemEnabled,
+                    allowVipUnlock: allowVipUnlock,
+                    showVipUpsell: showVipUpsell,
+                    allowAdsUnlock: allowAdsUnlock,
+                    canUnlockByAd: canUnlockByAd,
+                    unlockCost: unlockCost,
+                    coinsEnabled: coinsEnabled,
+                    canUnlockByCoins: canUnlockByCoins,
+                    topPad: topPad,
+                    bottomPad: bottomPad,
+                    genresLine: genresLine,
+                    loadingEpisode: loadingEpisode,
+                    isVipUser: isVipUser,
+                    coinsBalance: coinsBalance,
+                    totalEpisodes: totalEpisodes,
+                    controlsVisible: _controlsVisible,
+                    videoLoading: _videoLoading,
+                    videoError: _videoError,
+                    activeVideoUrl: _activeVideoUrl,
+                    showLikeBurst: _showLikeBurst,
+                    likeBurstPos: _likeBurstPos,
+                    likeBurstAnimation: _likeBurst,
+                    likeBurstScale: _likeBurstScale,
+                    likeBurstOpacity: _likeBurstOpacity,
+                    rewardShakeAnimation: _rewardShake,
+                    progressAnimation: widget.reelsPreview ? const AlwaysStoppedAnimation<double>(0.0) : (_rewardProgressController as Animation<double>),
+                    rewardDismissed: widget.reelsPreview || _rewardDismissed,
+                    showSwipeGuide: _showSwipeGuide,
+                    guideShakeAnimation: _guideShake,
+                    isLiked: _isLiked,
+                    likesCount: _likesCount,
+                    autoUnlockEnabled: _autoUnlockEnabled,
+                    unlocking: _unlocking,
+                    adUnlocksToday: unlock.adUnlocksToday,
+                    dailyAdLimit: unlock.dailyAdLimit,
+                    qualityLabel: (dynamic e, dynamic tr) => _qualityLabel(e as WatchEpisodeDto, tr as AppI18n),
+                    fmtDuration: _fmt,
+                    ageRatingAsset: _ageRatingAsset,
+                    coinUnit: t.t('coin_unit'),
+                    bg: bg,
+                    reelsPreview: widget.reelsPreview,
+                    onTap: _onScreenTap,
+                    onDoubleTapDown: (d) => _lastDoubleTapLocalPos = d.localPosition,
+                    onDoubleTap: () => _onDoubleTapLike(_lastDoubleTapLocalPos),
+                    onToggleControls: _toggleControls,
+                    onSafePopOrHome: _safePopOrHome,
+                    onToggleLike: _toggleLike,
+                    onOpenEpisodesSheet: _openEpisodesSheet,
+                    onOpenMoreSheet: () => _openMoreSheet(ep),
+                    onOpenSeriesInfo: _openSeriesInfoSheet,
+                    onWatchNow: () {
+                      final slug = series.slug.trim();
+                      if (slug.isEmpty) return;
+                      try {
+                        _video?.pause();
+                      } catch (_) {}
+                      final target = '/watch/$slug?title=${Uri.encodeComponent(series.title)}&from=reels';
+                      context.go('/reels');
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (context.mounted) {
+                          context.push(target);
+                        }
+                      });
+                    },
+                    onTapReward: () {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Terus tonton video untuk mengklaim koin Anda!'),
+                          duration: Duration(seconds: 1),
+                          behavior: SnackBarBehavior.floating,
                         ),
-                        episodeNumber: epNum,
-                        onTogglePlayback: _onCenterPlayPressed,
-                      ),
-                      if (isActive && _videoError != null && _videoError!.trim().isNotEmpty)
-                        Positioned.fill(
-                          child: Container(
-                            color: Colors.black.withValues(alpha: 0.85),
-                            padding: const EdgeInsets.all(24),
-                            alignment: Alignment.center,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 48),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'GAGAL MEMUTAR VIDEO',
-                                  style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 16),
-                                  textAlign: TextAlign.center,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  _videoError!,
-                                  style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.4),
-                                  textAlign: TextAlign.center,
-                                ),
-                                const SizedBox(height: 20),
-                                ElevatedButton.icon(
-                                  onPressed: () => _startEpisodeNumber(epNum),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xffef233c),
-                                    foregroundColor: Colors.white,
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                  icon: const Icon(Icons.refresh_rounded),
-                                  label: Text(t.t('retry')),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
+                      );
+                    },
+                    onDismissReward: () => setState(() {
+                      _rewardDismissed = true;
+                      _rewardMinuteTimer?.cancel();
+                      _rewardProgressController.stop();
+                    }),
+                    onDismissSwipeGuide: _dismissSwipeGuide,
+                    onRetryVideo: () => _startEpisodeNumber(epNum),
+                    onOpenQualitySheet: (dynamic e) => _openQualitySheet(e as WatchEpisodeDto),
+                    onPauseAndPushMembership: () => _pauseVideoAndPush('/membership'),
+                    onRecharge: () => _pauseVideoAndPush('/recharge'),
+                    onUnlockWithCoins: ep == null ? () {} : () => _unlockEpisode(ep: ep, method: 'coins'),
+                    onUnlockWithAd: ep == null ? () {} : () => _unlockEpisodeByWatchingAd(ep: ep, isVipUser: isVipUser),
+                    onSetAutoUnlock: _setAutoUnlockEnabled,
+                    paywallAnimBuilder: ({required int episodeNumber, required Widget child}) => _buildPaywallPop(
+                      episodeNumber: episodeNumber,
+                      child: child,
+                    ),
+                    episodeNumber: epNum,
+                    onTogglePlayback: _onCenterPlayPressed,
                   );
                 },
                 itemCount: pageViewItemCount,
